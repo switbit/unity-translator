@@ -91,8 +91,11 @@ namespace UnityTranslator
         }
 
         public int CacheCount { get { return _cache.Count; } }
+        public int PendingCount { get { return _pending.Count; } }
+        public int FailureCount { get { return _failures.Count; } }
         public string TargetLanguage { get { return _targetLanguage; } }
         public string TranslatorName { get { return _translator.Name; } }
+        public string CachePath { get { return _cachePath; } }
 
         public void Start()
         {
@@ -340,6 +343,28 @@ namespace UnityTranslator
         {
             if (!_dirty) return;
             SaveCache();
+        }
+
+        public void ForceSaveCache()
+        {
+            SaveCache();
+        }
+
+        public void ClearFailures()
+        {
+            _failures.Clear();
+        }
+
+        /// <summary>
+        /// Drops every in-memory translation so the next scan asks the provider again.
+        /// The set of already-applied output strings is kept, otherwise visible
+        /// translations could be translated a second time before the game updates them.
+        /// </summary>
+        public void ClearCache()
+        {
+            _cache.Clear();
+            _failures.Clear();
+            _dirty = true;
         }
 
         private void SaveCache()

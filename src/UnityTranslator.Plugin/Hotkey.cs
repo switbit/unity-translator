@@ -8,49 +8,44 @@ namespace UnityTranslator
     /// Reads a configurable hotkey through the new Input System when the game uses it,
     /// and falls back to the legacy UnityEngine.Input API otherwise.
     /// </summary>
-    internal static class Hotkey
+    internal sealed class Hotkey
     {
-        private static string _keyName = "F5";
-        private static KeyCode _legacyKey = KeyCode.F5;
-        private static bool _disabled;
-        private static bool _legacyUnavailable;
+        private readonly string _keyName;
+        private KeyCode _legacyKey = KeyCode.None;
+        private readonly bool _disabled;
 
-        private static bool _newInputReady;
-        private static bool _newInputTypesMissing;
-        private static bool _failureLogged;
-        private static Type _keyboardType;
-        private static Type _keyType;
-        private static PropertyInfo _keyboardCurrent;
-        private static PropertyInfo _keyIndexer;
-        private static PropertyInfo _wasPressed;
-        private static object _keyValue;
+        private bool _legacyUnavailable;
 
-        internal static void Configure(string keyName)
+        private bool _newInputReady;
+        private bool _newInputTypesMissing;
+        private bool _failureLogged;
+        private Type _keyboardType;
+        private Type _keyType;
+        private PropertyInfo _keyboardCurrent;
+        private PropertyInfo _keyIndexer;
+        private PropertyInfo _wasPressed;
+        private object _keyValue;
+
+        internal Hotkey(string keyName)
         {
-            _keyName = string.IsNullOrWhiteSpace(keyName) ? "F5" : keyName.Trim();
-            _disabled = string.Equals(_keyName, "None", StringComparison.OrdinalIgnoreCase);
-            if (!Enum.TryParse(_keyName, true, out _legacyKey)) _legacyKey = KeyCode.F5;
-
-            _newInputReady = false;
-            _newInputTypesMissing = false;
-            _failureLogged = false;
-            _keyboardType = null;
-            _keyType = null;
-            _keyboardCurrent = null;
-            _keyIndexer = null;
-            _wasPressed = null;
-            _keyValue = null;
-            _legacyUnavailable = false;
+            _keyName = string.IsNullOrWhiteSpace(keyName) ? "None" : keyName.Trim();
+            _disabled = string.Equals(_keyName, "None", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(_keyName, "Disabled", StringComparison.OrdinalIgnoreCase);
+            if (!_disabled && !Enum.TryParse(_keyName, true, out _legacyKey))
+                _legacyKey = KeyCode.None;
         }
 
-        internal static bool PressedThisFrame()
+        internal string KeyName { get { return _keyName; } }
+        internal bool IsDisabled { get { return _disabled || _legacyKey == KeyCode.None && !_newInputReady; } }
+
+        internal bool PressedThisFrame()
         {
             if (_disabled) return false;
             if (TryNewInput()) return true;
             return TryLegacyInput();
         }
 
-        private static bool TryNewInput()
+        private bool TryNewInput()
         {
             if (!_newInputReady && !_newInputTypesMissing) InitializeNewInput();
             if (!_newInputReady) return false;
@@ -71,7 +66,7 @@ namespace UnityTranslator
             }
         }
 
-        private static void InitializeNewInput()
+        private void InitializeNewInput()
         {
             try
             {
@@ -87,6 +82,7 @@ namespace UnityTranslator
                 object keyValue;
                 if (!TryParseKey(_keyType, _keyName, out keyValue))
                 {
+                    _newInputTypesMissing = true;
                     LogFailureOnce("key name '" + _keyName + "' is not valid for the new Input System.");
                     return;
                 }
@@ -147,16 +143,16 @@ namespace UnityTranslator
             }
         }
 
-        private static void LogFailureOnce(string message)
+        private void LogFailureOnce(string message)
         {
             if (_failureLogged) return;
             _failureLogged = true;
-            TranslationPlugin.LogWarning("Hotkey: " + message + " Legacy input will still be tried.");
+            TranslationPlugin.LogWarning("Hotkey " + _keyName + ": " + message + " Legacy input will still be tried.");
         }
 
-        private static bool TryLegacyInput()
+        private bool TryLegacyInput()
         {
-            if (_legacyUnavailable) return false;
+            if (_legacyUnavailable || _legacyKey == KeyCode.None) return false;
             try
             {
                 return Input.GetKeyDown(_legacyKey);

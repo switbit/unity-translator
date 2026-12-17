@@ -63,19 +63,27 @@ namespace UnityTranslator
             for (int i = 0; i < methods.Length; i++)
             {
                 MethodInfo method = methods[i];
-                if (method.Name != "SetText" || method.IsAbstract) continue;
+                if (method.IsAbstract) continue;
                 ParameterInfo[] parameters = method.GetParameters();
                 if (parameters.Length == 0) continue;
 
-                if (parameters[0].ParameterType == typeof(string))
+                string hook = null;
+                if (method.Name == "SetText" && parameters[0].ParameterType == typeof(string))
                 {
-                    patched += TryPatch(harmony, method, "TmpSetText", null);
+                    hook = "TmpSetText";
                 }
-                else if (parameters[0].ParameterType == typeof(System.Text.StringBuilder) &&
+                else if (method.Name == "SetText" &&
+                         parameters[0].ParameterType == typeof(System.Text.StringBuilder) &&
                          parameters.Length == 1)
                 {
-                    patched += TryPatch(harmony, method, "TmpSetTextBuilder", null);
+                    hook = "TmpSetTextBuilder";
                 }
+                else if (method.Name == "SetCharArray" && parameters[0].ParameterType == typeof(char[]))
+                {
+                    hook = "TmpSetCharArray";
+                }
+
+                if (hook != null) patched += TryPatch(harmony, method, hook, null);
             }
 
             patched += TryPatch(harmony, AccessTools.Method(typeof(TextMeshProUGUI), "OnEnable", Type.EmptyTypes),

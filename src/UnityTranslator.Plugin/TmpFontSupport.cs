@@ -18,6 +18,13 @@ namespace UnityTranslator
         private static bool _tmpFallbackTried;
         private static bool _globalFallbackAdded;
 
+        internal static void ResetFallback()
+        {
+            _tmpFallback = null;
+            _tmpFallbackTried = false;
+            _globalFallbackAdded = false;
+        }
+
         public static void EnsureTmp(TMP_Text text, string translated)
         {
             if (!FontSupport.Enabled || text == null) return;

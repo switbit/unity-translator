@@ -3,7 +3,7 @@ param(
     [string]$BepInExCore = $env:UNITY_BEPINEX_CORE,
     [string]$CacheDir = (Join-Path (Split-Path -Parent $PSScriptRoot) '.cache'),
     [string]$Configuration = 'Release',
-    [string]$Version = '1.0.0',
+    [string]$Version = '1.1.1',
     [string]$BepInExVersion = '5.4.23.6',
     [string]$Dotnet = 'dotnet'
 )

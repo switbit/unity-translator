@@ -15,7 +15,7 @@ namespace UnityTranslator
     {
         public const string Guid = "ru.unitytranslator";
         public const string Name = "Universal Unity Translator";
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.1";
 
         internal static TranslationPlugin Instance;
         internal static TranslationService Service;
@@ -31,11 +31,13 @@ namespace UnityTranslator
         private ConfigEntry<string> _provider;
         private ConfigEntry<string> _libreUrl;
         private ConfigEntry<string> _libreKey;
+        private ConfigEntry<string> _myMemoryEmail;
         private ConfigEntry<int> _requestDelay;
         private ConfigEntry<int> _workerThreads;
         private ConfigEntry<int> _stableTextDelay;
         private ConfigEntry<int> _revealGraceMs;
         private ConfigEntry<string> _reloadKey;
+        private ConfigEntry<string> _fixKey;
         private ConfigEntry<int> _minLetters;
         private ConfigEntry<string> _excludedNames;
         private ConfigEntry<bool> _fontFallback;
@@ -43,6 +45,8 @@ namespace UnityTranslator
         private ConfigEntry<int> _maxTextLength;
 
         private Harmony _harmony;
+        private Hotkey _reloadHotkey;
+        private Hotkey _fixHotkey;
         private float _nextScan;
         private float _nextSave;
         private bool _shutdown;
@@ -50,6 +54,13 @@ namespace UnityTranslator
 
         private void Awake()
         {
+            // Some Unity games destroy DontDestroyOnLoad root objects during early
+            // startup scene cleanup (e.g. Some Modeling Agency). BepInEx exposes
+            // HideManagerGameObject for this; apply the same HideAndDontSave flag
+            // ourselves so existing installations work without editing BepInEx.cfg.
+            if (gameObject != null)
+                gameObject.hideFlags |= HideFlags.HideAndDontSave;
+
             Instance = this;
             _log = Logger;
 
@@ -60,12 +71,15 @@ namespace UnityTranslator
             _scanInterval = Config.Bind("General", "ScanIntervalSeconds", 3f,
                 new ConfigDescription("How often to scan the scene for new UI text (seconds).",
                     new AcceptableValueRange<float>(1f, 60f)));
-            _provider = Config.Bind("Translation", "Provider", "google",
-                "Translation provider: 'google' or 'libretranslate'.");
+            _provider = Config.Bind("Translation", "Provider", "auto",
+                "Translation provider: 'auto' (Google -> MyMemory -> LibreTranslate fallback), " +
+                "'google', 'mymemory' or 'libretranslate'.");
             _libreUrl = Config.Bind("Translation", "LibreTranslateUrl", "",
                 "LibreTranslate server URL, for example https://translate.example.com");
             _libreKey = Config.Bind("Translation", "LibreTranslateApiKey", "",
                 "Optional LibreTranslate API key.");
+            _myMemoryEmail = Config.Bind("Translation", "MyMemoryEmail", "",
+                "Optional e-mail for the free MyMemory API (raises the daily quota).");
             _requestDelay = Config.Bind("Translation", "RequestDelayMs", 120,
                 new ConfigDescription("Minimum delay between translation requests in milliseconds.",
                     new AcceptableValueRange<int>(0, 5000)));
@@ -85,6 +99,9 @@ namespace UnityTranslator
             _reloadKey = Config.Bind("Text", "ReloadTextKey", "F5",
                 "Hotkey that restores and retranslates all visible text. " +
                 "Use a UnityEngine.KeyCode name such as F5, F8, R, Home, or 'None' to disable.");
+            _fixKey = Config.Bind("Text", "FixTranslateKey", "F6",
+                "Hotkey that repairs the live pipeline: clears failed requests, restores " +
+                "replaced strings and rescans the scene. Use a KeyCode name or 'None'.");
             _minLetters = Config.Bind("Text", "MinLetters", 2,
                 new ConfigDescription("Skip strings with fewer visible letters.",
                     new AcceptableValueRange<int>(1, 100)));
@@ -104,7 +121,8 @@ namespace UnityTranslator
             TextHooks.StableDelaySeconds = Math.Max(0, _stableTextDelay.Value) / 1000f;
             TextHooks.RevealGraceSeconds = Math.Max(0, _revealGraceMs.Value) / 1000f;
             TextHooks.ExcludedTokens = ParseTokens(_excludedNames.Value);
-            Hotkey.Configure(_reloadKey.Value);
+            _reloadHotkey = new Hotkey(_reloadKey.Value);
+            _fixHotkey = new Hotkey(_fixKey.Value);
 
             if (!_enabled.Value)
             {
@@ -121,20 +139,10 @@ namespace UnityTranslator
             LogInfo("Text delay: " + _stableTextDelay.Value + " ms, reveal grace: " +
                     _revealGraceMs.Value + " ms, minimum letters: " + TextUtil.MinLetters +
                     ", exclusions: " + TextHooks.ExcludedTokens.Length +
-                    ", reload key: " + _reloadKey.Value);
+                    ", reload key: " + _reloadKey.Value +
+                    ", fix key: " + _fixKey.Value);
 
-            ITranslator translator;
-            if (string.Equals(_provider.Value, "libretranslate", StringComparison.OrdinalIgnoreCase) &&
-                !string.IsNullOrWhiteSpace(_libreUrl.Value))
-            {
-                translator = new LibreTranslator(_libreUrl.Value, _libreKey.Value);
-            }
-            else
-            {
-                translator = new GoogleTranslator();
-                if (string.Equals(_provider.Value, "libretranslate", StringComparison.OrdinalIgnoreCase))
-                    LogWarning("LibreTranslate selected, but LibreTranslateUrl is empty. Falling back to Google.");
-            }
+            ITranslator translator = CreateTranslator();
 
             string cacheDirectory = Path.Combine(Paths.ConfigPath, "UnityTranslator");
             string safeTarget = TargetLanguage.Replace('/', '_').Replace('\\', '_');
@@ -157,6 +165,38 @@ namespace UnityTranslator
             _nextSave = Time.unscaledTime + 30f;
 
             LogInfo("Ready. Provider: " + translator.Name + ", cache: " + cachePath);
+        }
+
+        private ITranslator CreateTranslator()
+        {
+            string provider = (_provider.Value ?? "auto").Trim().ToLowerInvariant();
+            LibreTranslator libre = null;
+            if (!string.IsNullOrWhiteSpace(_libreUrl.Value))
+                libre = new LibreTranslator(_libreUrl.Value, _libreKey.Value);
+
+            if (provider == "libretranslate")
+            {
+                if (libre != null) return libre;
+                LogWarning("LibreTranslate selected, but LibreTranslateUrl is empty. Using automatic fallback.");
+            }
+            else if (provider == "google")
+            {
+                return new GoogleTranslator();
+            }
+            else if (provider == "mymemory")
+            {
+                return new MyMemoryTranslator(_myMemoryEmail.Value);
+            }
+            else if (provider != "auto")
+            {
+                LogWarning("Unknown translation provider '" + provider + "'. Using automatic fallback.");
+            }
+
+            List<ITranslator> chain = new List<ITranslator>();
+            chain.Add(new GoogleTranslator());
+            chain.Add(new MyMemoryTranslator(_myMemoryEmail.Value));
+            if (libre != null) chain.Add(libre);
+            return new FallbackTranslator(chain.ToArray());
         }
 
         private IEnumerator StartupScan()
@@ -186,7 +226,12 @@ namespace UnityTranslator
             try
             {
                 Service.Pump();
-                if (Hotkey.PressedThisFrame()) TextHooks.ReloadText();
+                if (_reloadHotkey != null && _reloadHotkey.PressedThisFrame()) TextHooks.ReloadText();
+                if (_fixHotkey != null && _fixHotkey.PressedThisFrame())
+                {
+                    TextHooks.FixTranslate(false);
+                    _nextScan = Time.unscaledTime + Math.Max(1f, _scanInterval.Value);
+                }
                 TextHooks.ProcessStableText();
 
                 float now = Time.unscaledTime;

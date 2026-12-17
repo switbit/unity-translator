@@ -1,8 +1,10 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
+using System.Net;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -35,6 +37,7 @@ namespace UnityTranslator.Setup
         private readonly CheckBox _launchBox;
         private readonly Button _installButton;
         private readonly Button _uninstallButton;
+        private readonly Button _fixButton;
         private readonly Button _exitButton;
         private readonly ProgressBar _progress;
         private readonly TextBox _logBox;
@@ -75,7 +78,7 @@ namespace UnityTranslator.Setup
             Controls.Add(subtitle);
 
             Label version = new Label();
-            version.Text = "v1.0";
+            version.Text = "v1.1.1";
             version.ForeColor = Color.Gray;
             version.AutoSize = true;
             version.Anchor = AnchorStyles.Top | AnchorStyles.Right;
@@ -154,6 +157,14 @@ namespace UnityTranslator.Setup
             _uninstallButton.Enabled = false;
             _uninstallButton.Click += OnUninstallClick;
             Controls.Add(_uninstallButton);
+
+            _fixButton = new Button();
+            _fixButton.Text = "Fix translate";
+            _fixButton.Location = new Point(426, 340);
+            _fixButton.Size = new Size(148, 40);
+            _fixButton.Enabled = false;
+            _fixButton.Click += OnFixClick;
+            Controls.Add(_fixButton);
 
             _exitButton = new Button();
             _exitButton.Text = "Выход";
@@ -248,6 +259,7 @@ namespace UnityTranslator.Setup
                 SetStatus("Выберите папку игры или перетащите её в это окно.", Color.DimGray);
                 _installButton.Enabled = false;
                 _uninstallButton.Enabled = false;
+                _fixButton.Enabled = false;
                 return;
             }
 
@@ -257,6 +269,7 @@ namespace UnityTranslator.Setup
                           Color.Firebrick);
                 _installButton.Enabled = false;
                 _uninstallButton.Enabled = false;
+                _fixButton.Enabled = false;
                 return;
             }
 
@@ -294,6 +307,7 @@ namespace UnityTranslator.Setup
                               (info.Architecture == "x64" || info.Architecture == "x86");
             _installButton.Enabled = canInstall;
             _uninstallButton.Enabled = info.TranslatorInstalled || HasTranslatorConfig(info);
+            _fixButton.Enabled = canInstall;
         }
 
         private static bool HasTranslatorConfig(GameInfo info)
@@ -464,6 +478,90 @@ namespace UnityTranslator.Setup
             }
         }
 
+        private void OnFixClick(object sender, EventArgs e)
+        {
+            Analyze();
+            GameInfo info = _info;
+            if (info == null || !info.IsUnity)
+            {
+                MessageBox.Show(this, "Сначала выберите папку с Unity-игрой.", "Нет игры",
+                                MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (info.IsIL2CPP)
+            {
+                MessageBox.Show(this, "Игра собрана на IL2CPP. Этот переводчик поддерживает только игры на Mono.",
+                                "IL2CPP не поддерживается", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            if (info.Architecture != "x64" && info.Architecture != "x86")
+            {
+                MessageBox.Show(this, "Архитектура игры (" + info.Architecture + ") не поддерживается.\r\n" +
+                                "Нужна игра x86 или x64.", "Неподдерживаемая архитектура",
+                                MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            if (info.HasBepInExOther)
+            {
+                MessageBox.Show(this, "В папке игры обнаружена несовместимая версия BepInEx.\r\n" +
+                                "Удалите папку BepInEx и winhttp.dll, затем запустите Fix translate снова.",
+                                "Несовместимый BepInEx", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            if (info.IsRunning)
+            {
+                MessageBox.Show(this, "Игра запущена. Закройте её перед восстановлением перевода.",
+                                "Игра запущена", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (info.HasLoaderConflict)
+            {
+                DialogResult conflict = MessageBox.Show(this,
+                    "В папке игры уже есть winhttp.dll или version.dll (другой загрузчик модов).\r\n" +
+                    "BepInEx может заменить его.\r\n\r\nПродолжить?",
+                    "Возможен конфликт", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                if (conflict != DialogResult.Yes) return;
+            }
+
+            DialogResult result = MessageBox.Show(this,
+                "Fix translate выполнит:\r\n\r\n" +
+                "• переустановит плагин переводчика;\r\n" +
+                "• сбросит кэш переводов и зависшие запросы;\r\n" +
+                "• сбросит настройки к значениям по умолчанию (с резервной копией .before-fix);\r\n" +
+                "• проверит BepInEx и доступность сервисов перевода.\r\n\r\n" +
+                "Продолжить?",
+                "Fix translate", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (result != DialogResult.Yes) return;
+
+            SetBusy(true);
+            AppendLog("--- Fix translate ---");
+            try
+            {
+                Installer.Repair(info, AppendLog);
+                AppendLog("Готово. Запустите игру — перевод включится автоматически.");
+                if (_launchBox.Checked) LaunchGame(info);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                AppendLog("Ошибка доступа: " + ex.Message);
+                MessageBox.Show(this, "Нет прав на запись в папку игры.\r\n\r\n" +
+                                "Запустите установщик от имени администратора.",
+                                "Нет доступа", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("Ошибка: " + ex.Message);
+                MessageBox.Show(this, "Не удалось восстановить перевод:\r\n\r\n" + ex.Message,
+                                "Ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                EmbeddedResources.Cleanup();
+                SetBusy(false);
+                Analyze();
+            }
+        }
+
         private void LaunchGame(GameInfo info)
         {
             try
@@ -486,6 +584,7 @@ namespace UnityTranslator.Setup
             _progress.Visible = busy;
             _installButton.Enabled = !busy;
             _uninstallButton.Enabled = !busy;
+            _fixButton.Enabled = !busy;
             _browseButton.Enabled = !busy;
             _pathBox.Enabled = !busy;
             _launchBox.Enabled = !busy;
@@ -741,6 +840,7 @@ namespace UnityTranslator.Setup
             {
                 log("BepInEx 5 уже установлен — файлы ядра не изменяются.");
             }
+            EnsureHiddenManager(info, log);
 
             string pluginSource = EmbeddedResources.Extract("UnityTranslator.Plugin.dll", "UnityTranslator.Plugin.dll");
             string pluginDir = Path.Combine(info.GameDir, "BepInEx", "plugins", "UnityTranslator");
@@ -789,6 +889,146 @@ namespace UnityTranslator.Setup
             log("BepInEx и другие моды не затрагивались.");
         }
 
+        public static void Repair(GameInfo info, Action<string> log)
+        {
+            if (info == null || !info.IsUnity)
+                throw new InvalidOperationException("Папка Unity-игры не найдена.");
+            if (info.IsIL2CPP)
+                throw new InvalidOperationException("Игра использует IL2CPP. Поддерживаются только игры на Mono.");
+            if (info.Architecture != "x64" && info.Architecture != "x86")
+                throw new InvalidOperationException("Архитектура игры не поддерживается: " + info.Architecture);
+            if (info.HasBepInExOther)
+                throw new InvalidOperationException("Обнаружена несовместимая версия BepInEx. Удалите папку BepInEx и повторите.");
+            if (info.HasBepInEx5 &&
+                !string.IsNullOrEmpty(info.BepInExArchitecture) &&
+                info.BepInExArchitecture != "unknown" &&
+                info.BepInExArchitecture != info.Architecture)
+                throw new InvalidOperationException("BepInEx установлен для " + info.BepInExArchitecture +
+                    ", а игра — " + info.Architecture + ". Удалите папку BepInEx и повторите.");
+            if (info.IsRunning)
+                throw new InvalidOperationException("Игра запущена. Закройте её перед восстановлением.");
+
+            if (!info.HasBepInEx5)
+            {
+                log("BepInEx 5 не найден — устанавливаю заново...");
+                string resource = info.Architecture == "x64" ? "BepInEx_x64.zip" : "BepInEx_x86.zip";
+                string zip = EmbeddedResources.Extract(resource, resource);
+                ExtractZip(zip, info.GameDir);
+                log("BepInEx установлен.");
+            }
+            else
+            {
+                log("BepInEx 5 на месте.");
+            }
+            EnsureHiddenManager(info, log);
+
+            string pluginSource = EmbeddedResources.Extract("UnityTranslator.Plugin.dll", "UnityTranslator.Plugin.dll");
+            string pluginDir = Path.Combine(info.GameDir, "BepInEx", "plugins", "UnityTranslator");
+            Directory.CreateDirectory(pluginDir);
+            string pluginTarget = Path.Combine(pluginDir, "UnityTranslator.Plugin.dll");
+
+            string backupPlugin = pluginTarget + ".before-fix";
+            try
+            {
+                if (File.Exists(pluginTarget)) File.Copy(pluginTarget, backupPlugin, true);
+            }
+            catch { }
+            File.Copy(pluginSource, pluginTarget, true);
+            File.WriteAllText(Path.Combine(pluginDir, "README.txt"), PluginReadme, new UTF8Encoding(false));
+            log("Плагин переустановлен заново: " + pluginTarget);
+
+            string cacheDir = Path.Combine(info.GameDir, "BepInEx", "config", "UnityTranslator");
+            int removed = 0;
+            if (Directory.Exists(cacheDir))
+            {
+                string[] files = Directory.GetFiles(cacheDir);
+                for (int i = 0; i < files.Length; i++)
+                {
+                    string extension = Path.GetExtension(files[i]).ToLowerInvariant();
+                    if (extension != ".tsv" && extension != ".tmp" && extension != ".bak") continue;
+                    try
+                    {
+                        File.Delete(files[i]);
+                        removed++;
+                    }
+                    catch (Exception ex)
+                    {
+                        log("Не удалось удалить " + Path.GetFileName(files[i]) + ": " + ex.Message);
+                    }
+                }
+            }
+            log("Кэш переводов сброшен: удалено файлов — " + removed + ".");
+
+            string configFile = Path.Combine(info.GameDir, "BepInEx", "config", "ru.unitytranslator.cfg");
+            if (File.Exists(configFile))
+            {
+                string backup = configFile + ".before-fix";
+                try { File.Copy(configFile, backup, true); } catch { }
+                try
+                {
+                    File.Delete(configFile);
+                    log("Настройки сброшены к значениям по умолчанию. Резервная копия: " +
+                        Path.GetFileName(backup) + ".");
+                }
+                catch (Exception ex)
+                {
+                    log("Не удалось сбросить настройки: " + ex.Message);
+                }
+            }
+            else
+            {
+                log("Файл настроек отсутствует — плагин создаст его с исправными значениями.");
+            }
+
+            string logFile = Path.Combine(info.GameDir, "BepInEx", "LogOutput.log");
+            if (File.Exists(logFile))
+            {
+                try
+                {
+                    string oldLog = Path.Combine(info.GameDir, "BepInEx", "LogOutput.before-fix.log");
+                    if (File.Exists(oldLog)) File.Delete(oldLog);
+                    File.Move(logFile, oldLog);
+                    log("Старый лог сохранён как LogOutput.before-fix.log.");
+                }
+                catch { }
+            }
+
+            bool coreOk = File.Exists(Path.Combine(info.GameDir, "BepInEx", "core", "BepInEx.dll"));
+            bool pluginOk = File.Exists(pluginTarget);
+            bool loaderOk = File.Exists(Path.Combine(info.GameDir, "winhttp.dll")) ||
+                            File.Exists(Path.Combine(info.GameDir, "version.dll"));
+            log("Проверка файлов: BepInEx=" + (coreOk ? "OK" : "НЕТ") +
+                ", плагин=" + (pluginOk ? "OK" : "НЕТ") +
+                ", загрузчик=" + (loaderOk ? "OK" : "НЕТ"));
+
+            if (!coreOk || !pluginOk || !loaderOk)
+                throw new InvalidOperationException("После восстановления не найден обязательный файл. " +
+                    "Удалите папку BepInEx и winhttp.dll, затем выполните обычную установку.");
+
+            log("Проверка доступа к сервисам перевода:");
+            TranslatorSelfTest.Run(log);
+        }
+
+        private static void EnsureHiddenManager(GameInfo info, Action<string> log)
+        {
+            try
+            {
+                string configFile = Path.Combine(info.GameDir, "BepInEx", "config", "BepInEx.cfg");
+                if (!File.Exists(configFile)) return;
+                string text = File.ReadAllText(configFile);
+                string updated = Regex.Replace(text,
+                    @"(?im)^(\s*HideManagerGameObject\s*=\s*)false([ \t]*\r?)$",
+                    "${1}true${2}");
+                if (string.Equals(updated, text, StringComparison.Ordinal)) return;
+                File.WriteAllText(configFile, updated, new UTF8Encoding(false));
+                log("BepInEx: включена защита менеджера от очистки сцены (HideManagerGameObject = true).");
+            }
+            catch (Exception ex)
+            {
+                log("Не удалось включить HideManagerGameObject в BepInEx.cfg: " + ex.Message);
+            }
+        }
+
         private static void ExtractZip(string zipPath, string destination)
         {
             string root = Path.GetFullPath(destination);
@@ -827,10 +1067,93 @@ namespace UnityTranslator.Setup
             "  BepInEx\\config\\ru.unitytranslator.cfg\r\n\r\n" +
             "Кэш переводов:\r\n" +
             "  BepInEx\\config\\UnityTranslator\\cache_<язык>.tsv\r\n\r\n" +
+            "Горячие клавиши в игре:\r\n" +
+            "  F5 — перезагрузить видимый текст;\r\n" +
+            "  F6 — исправить перевод (сброс ошибок, повторный скан).\r\n\r\n" +
+            "Провайдеры перевода: auto (Google -> MyMemory -> LibreTranslate),\r\n" +
+            "google, mymemory, libretranslate.\r\n\r\n" +
             "Если текст не переводится, включите LogTranslations в конфиге\r\n" +
             "и проверьте BepInEx\\LogOutput.log.\r\n\r\n" +
             "Поддерживаются: TextMeshPro, uGUI Text, TextMesh, игры на Mono.\r\n" +
             "Не поддерживаются: IL2CPP, UI Toolkit, NGUI, FairyGUI, текст на текстурах.\r\n";
+    }
+
+    internal static class TranslatorSelfTest
+    {
+        public static bool Run(Action<string> log)
+        {
+            string target = GetTestTarget();
+            try
+            {
+                ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
+            }
+            catch { }
+
+            bool google = Probe("Google", "https://clients5.google.com/translate_a/t?client=dict-chrome-ex" +
+                "&sl=auto&tl=" + Uri.EscapeDataString(target) + "&q=Hello%20world", log);
+            bool googleApi = Probe("Google API", "https://translate.googleapis.com/translate_a/single" +
+                "?client=gtx&sl=auto&tl=" + Uri.EscapeDataString(target) + "&dt=t&q=Hello%20world", log);
+            bool myMemory = Probe("MyMemory", "https://api.mymemory.translated.net/get" +
+                "?q=Hello%20world&langpair=en|" + Uri.EscapeDataString(target), log);
+
+            bool ok = google || googleApi || myMemory;
+            if (ok)
+                log("  Итог: перевод доступен (язык: " + target + ").");
+            else
+                log("  Итог: сервисы перевода недоступны. Проверьте интернет, фаервол, прокси или " +
+                    "выберите другой Provider в настройках.");
+            return ok;
+        }
+
+        private static string GetTestTarget()
+        {
+            try
+            {
+                string code = CultureInfo.InstalledUICulture.TwoLetterISOLanguageName;
+                if (!string.IsNullOrEmpty(code) && code.Length == 2 && code != "iv") return code;
+            }
+            catch { }
+            return "en";
+        }
+
+        private static bool Probe(string name, string url, Action<string> log)
+        {
+            try
+            {
+                HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
+                request.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
+                                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+                request.Accept = "*/*";
+                request.Timeout = 12000;
+                request.ReadWriteTimeout = 12000;
+                request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+
+                using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+                using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+                {
+                    string body = (reader.ReadToEnd() ?? string.Empty).Trim();
+                    bool hasPayload = body.Length > 0 &&
+                        (body.IndexOf("translatedText", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         body.IndexOf("\"trans\"", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         body.StartsWith("[", StringComparison.Ordinal));
+                    bool looksBlocked = body.IndexOf("not a bot", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                        body.IndexOf("captcha", StringComparison.OrdinalIgnoreCase) >= 0;
+                    bool ok = response.StatusCode == HttpStatusCode.OK && hasPayload && !looksBlocked;
+                    log("  " + name + ": " + (ok ? "OK" : "ответ не похож на перевод"));
+                    return ok;
+                }
+            }
+            catch (WebException ex)
+            {
+                log("  " + name + ": ошибка (" + ex.Message + ")");
+                return false;
+            }
+            catch (Exception ex)
+            {
+                log("  " + name + ": ошибка (" + ex.Message + ")");
+                return false;
+            }
+        }
     }
 
     internal static class EmbeddedResources
@@ -923,6 +1246,14 @@ namespace UnityTranslator.Setup
                     GameInfo after = GameInspector.Inspect(path);
                     log.AppendLine("Plugin after install: " + after.TranslatorInstalled);
                     log.AppendLine("BepInEx after install: " + after.HasBepInEx5);
+                    exitCode = after.TranslatorInstalled ? 0 : 3;
+                }
+                else if (command == "/fix")
+                {
+                    if (!info.IsUnity) throw new InvalidOperationException("Unity game not found.");
+                    Installer.Repair(info, delegate(string message) { log.AppendLine(message); });
+                    GameInfo after = GameInspector.Inspect(path);
+                    log.AppendLine("Plugin after fix: " + after.TranslatorInstalled);
                     exitCode = after.TranslatorInstalled ? 0 : 3;
                 }
                 else if (command == "/uninstall")

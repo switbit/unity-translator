@@ -77,6 +77,19 @@ namespace UnityTranslator
             }
         }
 
+        internal static void TmpSetCharArray(TMP_Text __instance, char[] sourceText)
+        {
+            if (sourceText == null || sourceText.Length == 0) return;
+            try
+            {
+                SafeHandle(__instance, new string(sourceText), TextKind.TmpText);
+            }
+            catch (Exception ex)
+            {
+                WarnOnce("chararray-hook", ex);
+            }
+        }
+
         private static void SafeHandle(Component component, string value, TextKind kind)
         {
             try
@@ -598,6 +611,41 @@ namespace UnityTranslator
             }
 
             TranslationPlugin.LogInfo("Reloaded " + reloaded + " translated text(s).");
+        }
+
+        /// <summary>
+        /// Repairs the live translation pipeline: drops cached failures, restores
+        /// replaced strings, forgets every tracked component and rescans the scene.
+        /// Optionally throws away in-memory translations so they are fetched again.
+        /// </summary>
+        internal static void FixTranslate(bool clearCache)
+        {
+            if (Applying) return;
+            TranslationService service = TranslationPlugin.Service;
+            if (service == null || !TranslationPlugin.Ready) return;
+
+            if (clearCache)
+            {
+                service.ClearCache();
+                service.ForceSaveCache();
+            }
+            service.ClearFailures();
+
+            ReloadText();
+
+            _tmpScanUnavailable = false;
+            _lastProcessTime = -1f;
+            _states.Clear();
+            lock (_warned) { _warned.Clear(); }
+            lock (_excludedLogged) { _excludedLogged.Clear(); }
+
+            FontSupport.ResetFallbacks();
+            TmpFontSupport.ResetFallback();
+
+            TranslationPlugin.LogInfo("Fix translate: cache cleared=" + clearCache +
+                                      ", pending=" + service.PendingCount +
+                                      ", cache=" + service.CacheCount + ". Rescanning scene...");
+            ScanAll();
         }
 
         private static bool TryGetText(Component component, TextKind kind, out string value)

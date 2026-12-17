@@ -30,6 +30,13 @@ namespace UnityTranslator
         internal static string TargetLanguage { get { return _targetLanguage; } }
         internal static string[] FontNames { get { return _fontNames; } }
 
+        internal static void ResetFallbacks()
+        {
+            _legacyFallback = null;
+            _legacyFallbackTried = false;
+            lock (_warnings) { _warnings.Clear(); }
+        }
+
         private static string[] GetFontNames(string targetLanguage)
         {
             List<string> names = new List<string>();
