@@ -34,6 +34,8 @@ namespace UnityTranslator
             public float RevealFirstSeenAt;
             public float RevealCompleteAt;
             public int RevealTrailingChars;
+            public int ClobberCount;
+            public float LastClobberAt;
         }
 
         private static readonly Dictionary<int, TextState> _states = new Dictionary<int, TextState>();
@@ -87,6 +89,90 @@ namespace UnityTranslator
             catch (Exception ex)
             {
                 WarnOnce("chararray-hook", ex);
+            }
+        }
+
+        internal static void LegacySetPostfix(Text __instance)
+        {
+            SafeReapplyAfterSet(__instance, TextKind.UguiText);
+        }
+
+        internal static void TextMeshSetPostfix(TextMesh __instance)
+        {
+            SafeReapplyAfterSet(__instance, TextKind.TextMeshText);
+        }
+
+        internal static void TmpSetPostfix(TMP_Text __instance)
+        {
+            SafeReapplyAfterSet(__instance, TextKind.TmpText);
+        }
+
+        private static void SafeReapplyAfterSet(Component component, TextKind kind)
+        {
+            try
+            {
+                ReapplyIfClobbered(component, kind);
+            }
+            catch (Exception ex)
+            {
+                WarnOnce("reapply", ex);
+            }
+        }
+
+        /// <summary>
+        /// Runs right after a game (or the engine) assigns text. Some games keep
+        /// rewriting their original strings over our translation (tutorial hints,
+        /// HUD prompts, tooltips). The normal pipeline only retries once per
+        /// second, so the translation flashed for a single frame and then jumped
+        /// back to the original. Restore the cached translation inline, after the
+        /// game's write, once the element is settled and the game has proven it
+        /// keeps overwriting the same source string.
+        /// </summary>
+        private static void ReapplyIfClobbered(Component component, TextKind kind)
+        {
+            if (Applying || component == null) return;
+            TranslationService service = TranslationPlugin.Service;
+            if (service == null || !TranslationPlugin.Ready) return;
+
+            TextState state;
+            if (!_states.TryGetValue(component.GetInstanceID(), out state)) return;
+            if (state.Kind != kind) return;
+            if (string.IsNullOrEmpty(state.AppliedText) || string.IsNullOrEmpty(state.SourceText)) return;
+
+            string current;
+            if (!TryGetText(component, kind, out current)) return;
+            if (!string.Equals(current, state.SourceText, StringComparison.Ordinal)) return;
+
+            string translated;
+            if (!service.TryGetCached(state.SourceText, out translated)) return;
+            if (string.IsNullOrEmpty(translated) ||
+                string.Equals(translated, state.SourceText, StringComparison.Ordinal)) return;
+            if (!string.Equals(translated, state.AppliedText, StringComparison.Ordinal)) return;
+
+            float now = Time.unscaledTime;
+            if (!IsStable(state, now)) return;
+
+            // A one-off reset is probably a page/label refresh: let the normal
+            // pipeline reapply it on the next Update. Repeated resets within the
+            // window mean the game constantly owns this text field, so restore
+            // the translation after every write.
+            if (state.ClobberCount <= 0 || now - state.LastClobberAt > 2f)
+            {
+                state.ClobberCount = 1;
+                state.LastClobberAt = now;
+                state.NextAttempt = 0f;
+                return;
+            }
+
+            state.ClobberCount++;
+            state.LastClobberAt = now;
+            state.NextAttempt = 0f;
+            ApplyCore(component, kind, state.SourceText, translated);
+
+            if (TranslationPlugin.LogTranslations && state.ClobberCount == 2)
+            {
+                TranslationPlugin.LogInfo("Kept cached translation after game reset: [" + GetObjectPath(component) +
+                                          "] " + TranslationService.Preview(state.SourceText));
             }
         }
 
@@ -152,6 +238,8 @@ namespace UnityTranslator
                 state.RevealFirstSeenAt = 0f;
                 state.RevealCompleteAt = 0f;
                 state.RevealTrailingChars = 0;
+                state.ClobberCount = 0;
+                state.LastClobberAt = 0f;
             }
         }
 
@@ -483,35 +571,43 @@ namespace UnityTranslator
             Component component = target.GetComponent();
             if (component == null) return;
 
+            ApplyCore(component, target.Kind, target.Original, translated);
+        }
+
+        private static void ApplyCore(Component component, TextKind kind, string source, string translated)
+        {
+            if (component == null || string.IsNullOrEmpty(source) || string.IsNullOrEmpty(translated)) return;
+            if (string.Equals(source, translated, StringComparison.Ordinal)) return;
+
             try
             {
-                switch (target.Kind)
+                switch (kind)
                 {
                     case TextKind.TmpText:
-                        ApplyTmp(target, component, translated);
+                        ApplyTmp(component, source, translated);
                         break;
                     case TextKind.UguiText:
                     {
                         Text text = component as Text;
                         if (text == null) return;
-                        if (!string.Equals(text.text, target.Original, StringComparison.Ordinal)) return;
+                        if (!string.Equals(text.text, source, StringComparison.Ordinal)) return;
                         FontSupport.EnsureLegacy(text, translated);
                         Applying = true;
                         try { text.text = translated; }
                         finally { Applying = false; }
-                        RememberApplied(component, target.Original, translated);
+                        RememberApplied(component, source, translated);
                         break;
                     }
                     default:
                     {
                         TextMesh text = component as TextMesh;
                         if (text == null) return;
-                        if (!string.Equals(text.text, target.Original, StringComparison.Ordinal)) return;
+                        if (!string.Equals(text.text, source, StringComparison.Ordinal)) return;
                         FontSupport.EnsureTextMesh(text, translated);
                         Applying = true;
                         try { text.text = translated; }
                         finally { Applying = false; }
-                        RememberApplied(component, target.Original, translated);
+                        RememberApplied(component, source, translated);
                         break;
                     }
                 }
@@ -524,16 +620,16 @@ namespace UnityTranslator
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void ApplyTmp(TextTarget target, Component component, string translated)
+        private static void ApplyTmp(Component component, string source, string translated)
         {
             TMP_Text text = component as TMP_Text;
             if (text == null) return;
-            if (!string.Equals(text.text, target.Original, StringComparison.Ordinal)) return;
+            if (!string.Equals(text.text, source, StringComparison.Ordinal)) return;
             TmpFontSupport.EnsureTmp(text, translated);
             Applying = true;
             try { text.text = translated; }
             finally { Applying = false; }
-            RememberApplied(component, target.Original, translated);
+            RememberApplied(component, source, translated);
         }
 
         private static void RememberApplied(Component component, string source, string translated)
@@ -543,6 +639,19 @@ namespace UnityTranslator
             if (!_states.TryGetValue(component.GetInstanceID(), out state)) return;
             state.SourceText = source;
             state.AppliedText = translated;
+
+            // The component now holds our translation instead of the game's
+            // current reveal string. Start a fresh visual baseline so the glyph
+            // change itself is not mistaken for a new reveal animation (which
+            // would wrongly block re-applying the cached translation later).
+            state.HasVisualSignature = false;
+            state.VisualSignature = 0;
+            state.LastMaxVisible = -1;
+            state.NextVisualCheck = 0f;
+            state.SawReveal = false;
+            state.RevealFirstSeenAt = 0f;
+            state.RevealCompleteAt = 0f;
+            state.RevealTrailingChars = 0;
         }
 
         /// <summary>
@@ -607,6 +716,8 @@ namespace UnityTranslator
                 state.RevealFirstSeenAt = 0f;
                 state.RevealCompleteAt = 0f;
                 state.RevealTrailingChars = 0;
+                state.ClobberCount = 0;
+                state.LastClobberAt = 0f;
                 reloaded++;
             }
 

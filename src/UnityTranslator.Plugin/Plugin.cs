@@ -15,7 +15,7 @@ namespace UnityTranslator
     {
         public const string Guid = "ru.unitytranslator";
         public const string Name = "Universal Unity Translator";
-        public const string Version = "1.1.1";
+        public const string Version = "1.1.2";
 
         internal static TranslationPlugin Instance;
         internal static TranslationService Service;

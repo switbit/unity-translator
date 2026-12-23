@@ -17,12 +17,14 @@ namespace UnityTranslator
         private static object _tmpFallback;
         private static bool _tmpFallbackTried;
         private static bool _globalFallbackAdded;
+        private static readonly HashSet<int> _fontsWithFallback = new HashSet<int>();
 
         internal static void ResetFallback()
         {
             _tmpFallback = null;
             _tmpFallbackTried = false;
             _globalFallbackAdded = false;
+            _fontsWithFallback.Clear();
         }
 
         public static void EnsureTmp(TMP_Text text, string translated)
@@ -33,6 +35,9 @@ namespace UnityTranslator
             catch { font = null; }
 
             if (font == null) return;
+            // The fallback table stays on the font, so a font that already has
+            // our fallback does not need the glyph scan on every re-application.
+            if (_fontsWithFallback.Contains(font.GetInstanceID())) return;
             if (!TextUtil.NeedsGlyphs(translated, delegate (char c) { return TmpHasGlyph(font, c); }))
                 return;
 
@@ -41,6 +46,7 @@ namespace UnityTranslator
 
             AddFallbackToFont(font, fallback);
             AddGlobalFallback(fallback);
+            _fontsWithFallback.Add(font.GetInstanceID());
         }
 
         private static bool TmpHasGlyph(TMP_FontAsset font, char c)

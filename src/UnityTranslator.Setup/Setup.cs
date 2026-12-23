@@ -78,7 +78,7 @@ namespace UnityTranslator.Setup
             Controls.Add(subtitle);
 
             Label version = new Label();
-            version.Text = "v1.1.1";
+            version.Text = "v1.1.2";
             version.ForeColor = Color.Gray;
             version.AutoSize = true;
             version.Anchor = AnchorStyles.Top | AnchorStyles.Right;

@@ -16,10 +16,10 @@ namespace UnityTranslator
         {
             int patched = 0;
 
-            patched += TryPatchProperty(harmony, typeof(Text), "text", "LegacySet", null);
+            patched += TryPatchProperty(harmony, typeof(Text), "text", "LegacySet", "LegacySetPostfix");
             patched += TryPatch(harmony, AccessTools.Method(typeof(Text), "OnEnable", Type.EmptyTypes),
                                 null, "LegacyOnEnable");
-            patched += TryPatchProperty(harmony, typeof(TextMesh), "text", "TextMeshSet", null);
+            patched += TryPatchProperty(harmony, typeof(TextMesh), "text", "TextMeshSet", "TextMeshSetPostfix");
 
             if (TmpAvailable())
             {
@@ -56,7 +56,7 @@ namespace UnityTranslator
         private static int InstallTmp(Harmony harmony)
         {
             int patched = 0;
-            patched += TryPatchProperty(harmony, typeof(TMP_Text), "text", "TmpSet", null);
+            patched += TryPatchProperty(harmony, typeof(TMP_Text), "text", "TmpSet", "TmpSetPostfix");
 
             MethodInfo[] methods = typeof(TMP_Text).GetMethods(BindingFlags.Public | BindingFlags.NonPublic |
                                                                BindingFlags.Instance);
@@ -68,22 +68,31 @@ namespace UnityTranslator
                 if (parameters.Length == 0) continue;
 
                 string hook = null;
-                if (method.Name == "SetText" && parameters[0].ParameterType == typeof(string))
+                Type first = parameters[0].ParameterType;
+                if (method.Name == "SetText")
                 {
-                    hook = "TmpSetText";
+                    if (first == typeof(string))
+                    {
+                        hook = "TmpSetText";
+                    }
+                    else if (first == typeof(System.Text.StringBuilder))
+                    {
+                        hook = "TmpSetTextBuilder";
+                    }
+                    else if (first == typeof(char[]))
+                    {
+                        hook = "TmpSetCharArray";
+                    }
                 }
-                else if (method.Name == "SetText" &&
-                         parameters[0].ParameterType == typeof(System.Text.StringBuilder) &&
-                         parameters.Length == 1)
-                {
-                    hook = "TmpSetTextBuilder";
-                }
-                else if (method.Name == "SetCharArray" && parameters[0].ParameterType == typeof(char[]))
+                else if (method.Name == "SetCharArray" && first == typeof(char[]))
                 {
                     hook = "TmpSetCharArray";
                 }
 
-                if (hook != null) patched += TryPatch(harmony, method, hook, null);
+                // Every string entry point gets the same postfix as the text
+                // property: some games (re)write labels every frame, and the
+                // cached translation has to be restored after their write.
+                if (hook != null) patched += TryPatch(harmony, method, hook, "TmpSetPostfix");
             }
 
             patched += TryPatch(harmony, AccessTools.Method(typeof(TextMeshProUGUI), "OnEnable", Type.EmptyTypes),
